@@ -1,100 +1,66 @@
 # poly-agent-harness
 
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
-![Offline demo](https://img.shields.io/badge/demo-offline-15803d)
-[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+平时写代码和做实验时经常要同时用 GPT、Gemini 再配合 Pi / Paseo 跑多代理任务，手动切模型、查接口报错、统计每次调用的 token 和耗时很麻烦，就顺手把常用的调度逻辑抽出来做成了一个轻量 Python 工具包。
 
-Run code and research analysis in parallel, combine the findings into a draft,
-and ask a second model to challenge it. Every review decision links back to
-the draft and analysis that informed it.
+主要解决四件事：
+1. **多模型路由与兜底**：统一封装 OpenAI 兼容接口和 Gemini 接口，遇到 429 / 超时 / 5xx 自动指数退避重试，失败切备用模型；
+2. **MCP 工具与权限控制**：按 JSON-RPC 2.0 `tools/list` 和 `tools/call` 做了进程内工具注册，用 Pydantic 校验入参，写操作默认关闭，需要显式放行；
+3. **SKILL.md 技能加载**：沿用常见的 YAML frontmatter + Markdown 正文格式，按关键词把对应技能说明注入上下文（仓库里附了两个自己常用的 `code-review-loop` 和 `paper-experiment-audit`）；
+4. **并行分析 + 交叉审阅与 Trace 台账**：支持起多个角色并行跑任务，再让第二个模型当 Reviewer 挑刺，直到输出 `APPROVED` 或达到轮数上限，每一步的模型、延迟、Token 数和父子依赖都会落盘到 JSONL 并导出 Markdown 报告。
 
-**中文简介** · 多模型编程与科研编排工具。并行分析代码和实验方案，汇总后交叉审阅，逐步记录模型、耗时、用量与决策依据。离线演示无需 API 密钥。
+## 流程概览
 
-## Quickstart
+```mermaid
+flowchart LR
+    Task[输入任务] --> MCP[MCP 工具调用]
+    MCP --> Skill[匹配 SKILL.md]
+    Skill --> W1[代码分析角色]
+    Skill --> W2[实验/方案角色]
+    W1 --> Draft[主模型起草]
+    W2 --> Draft
+    Draft --> Critic{交叉审阅模型}
+    Critic -->|需要修改| Revise[修订]
+    Revise --> Critic
+    Critic -->|APPROVED / 达上限| Out[输出结果]
+    Draft -.-> Ledger[(JSONL Trace)]
+    Critic -.-> Ledger
+    Ledger --> Report[Markdown 报告]
+```
 
-Use Python 3.11+ in a virtual environment. Install once, then run offline.
-If Pydantic 2.7+, PyYAML 6 and pytest are already available, you can skip
-installation when running from the checkout.
+## 快速运行
 
-```sh
-python -m pip install ".[test]"
+环境需要 Python 3.11+。CLI 默认走本地 Mock 数据，不配 API Key 也能直接跑通全流程看效果：
+
+```bash
+pip install -e ".[test]"
+
+# 跑一次完整的多角色并行 + 交叉审阅演示
 python -m poly_agent_harness demo
+
+# 只跑双模型 Review 循环（把 max-rounds 改成 1 可看到未通过时返回非 0 退出码）
 python -m poly_agent_harness review --max-rounds 2
+
+# 查看当前加载的技能及触发匹配结果
 python -m poly_agent_harness skills "audit an experiment"
+
+# 运行单元测试
 pytest -v
 ```
 
-The CLI uses deterministic fixtures even when keys are present. Custom tasks
-change the selected skills and prompts. Mock responses illustrate a fixed
-experiment plan. Use the Python API below for task-specific model output.
-
-### A demo run
-
-The critic asks for a seed count and uncertainty estimate. The revision adds
-both. Excerpt from the console on Windows:
+运行 `demo` 后的终端摘要大概长这样，同时会在 `traces/` 目录生成 `events.jsonl` 和对应 run 的 `.md` 报告：
 
 ```text
 | 5 | critic | mock-gpt | 0.163 | 150 | 8 | $0.000000 | revise | 4 |
 | 6 | revise | mock-gemini | 0.273 | 179 | 22 | $0.000000 | submit for review | 4, 5 |
 | 7 | critic | mock-gpt | 0.206 | 160 | 1 | $0.000000 | approved | 6 |
 
-**948 tokens · $0.000000 estimated**
-
 APPROVED after 2 review(s)
-Pin dependencies. Replay baseline and patch on the frozen split for seeds 1–10. Report paired accuracy deltas and a 95% bootstrap CI.
 Events: traces\events.jsonl
-Report: traces\80a8baf1d0304dacbaf2173ebd4a1f5d.md
 ```
 
-Use `--out PATH` to change the report directory. Each run appends JSONL
-events and writes a separate Markdown report. Run IDs, latency and parallel
-completion order vary. Try `review --max-rounds 1` for an unapproved draft
-and exit code 1. Only an exact `APPROVED` after trimming whitespace passes.
+## 接入真实模型 API
 
-## Architecture
-
-```mermaid
-flowchart TD
-    T[Task] --> M[MCP tools/call]
-    M --> S[SKILL.md matches]
-    S --> C[Code analyst]
-    S --> R[Research analyst]
-    C --> A[Author]
-    R --> A
-    A --> K{Critic}
-    K -->|Corrections| V[Revise]
-    V --> K
-    K -->|Approved or limit| O[Outcome]
-    M -.-> L[(JSONL ledger)]
-    C -.-> L
-    R -.-> L
-    A -.-> L
-    V -.-> L
-    K -.-> L
-    L --> D[Markdown report]
-```
-
-- **Orchestration** uses local Pi/Paseo-inspired roles and Python task groups.
-  The `review` command skips the parallel analysts. A round is one critic call.
-- **Tools** implement the in-process MCP `tools/list` and `tools/call` subset
-  over JSON-RPC 2.0. The host registers trusted handlers and declares writes.
-  Pydantic validates arguments before execution. Writes default to denied.
-  Transport, process isolation and MCP session negotiation are outside this subset.
-- **Skills** use YAML frontmatter with `name`, `description` and optional
-  `metadata.triggers` (CSV or list). Matching uses case-insensitive whole
-  phrases and defaults to the skill name. Load a trusted directory with
-  `load_skills(path)`. Markdown instructions enter the prompt.
-- **Accounting** records parent IDs, routing history, decisions and usage,
-  omitting prompts and generated bodies. Mock counts use whitespace. Set
-  `Ledger(path, rates={model_id: (input_rate, output_rate)})` in USD per
-  million tokens. Missing rates yield an unknown total. Failed calls may
-  incur charges that the provider did not report.
-
-## Connect live models
-
-Set `GEMINI_API_KEY`, `GEMINI_MODEL`, `OPENAI_API_KEY` and `OPENAI_MODEL`
-in the environment. The following example sends the task and drafts to
-external services and may incur charges.
+配置 `OPENAI_API_KEY`、`OPENAI_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL` 环境变量后，直接用 Python 调用：
 
 ```python
 import asyncio
@@ -104,49 +70,48 @@ from poly_agent_harness.ledger import Ledger
 from poly_agent_harness.orchestrator import Harness
 from poly_agent_harness.providers import GeminiProvider, OpenAIProvider, Router
 
-author = Router(GeminiProvider(os.environ["GEMINI_MODEL"]))
-critic = Router(OpenAIProvider(os.environ["OPENAI_MODEL"]))
+author = Router(
+    GeminiProvider(os.environ["GEMINI_MODEL"]),
+    OpenAIProvider(os.environ["OPENAI_MODEL"]),  # 备用兜底
+    retries=2,
+)
+critic = Router(OpenAIProvider(os.environ["OPENAI_MODEL"]), retries=2)
+
 ledger = Ledger("traces/live.jsonl")
-result = asyncio.run(Harness(ledger).review(
-    "Design a paired experiment for a retrieval ranking patch.",
-    author, critic, roles={"code": critic, "research": author}, max_rounds=3,
-))
+result = asyncio.run(
+    Harness(ledger).review(
+        "Design a paired ablation script for the retrieval reranker.",
+        author=author,
+        critic=critic,
+        roles={"code": critic, "research": author},
+        max_rounds=3,
+    )
+)
 print(result)
 ledger.export(f"traces/{ledger.run_id}.md")
 ```
 
-Use `Router(primary, backup, retries=2, backoff=0.5)` for automatic fallback.
-Each provider gets up to two retries on transport errors, HTTP 408, 429 or
-5xx. Exponential delays respect longer `Retry-After` values. Other provider
-errors advance immediately. Only configure backups permitted to see the same
-data. Use `complete(prompt)` in synchronous code and `await acomplete(prompt)`
-inside an event loop. OpenAI-compatible services must support Chat Completions
-with usage counts. Supply the API root via `base_url`.
+兼容 OpenAI Chat Completions 协议的中转或本地部署服务，传 `base_url` 即可。
 
-## Project structure
+## 目录结构
 
 ```text
 src/poly_agent_harness/
-  providers.py       HTTP adapters, mock fixtures and routing
-  mcp_adapter.py     tool schemas, dispatch and permissions
-  skill_registry.py  frontmatter parsing and matching
-  orchestrator.py    concurrent analysis and review
-  ledger.py          event provenance and cost reports
-  cli.py             offline commands
-skills/              code review and experiment audit instructions
-tests/               provider, tool, skill and workflow checks
-.github/workflows/   Python 3.11 and 3.12 CI
+├── providers.py       # OpenAI / Gemini / Mock 适配器与重试路由
+├── mcp_adapter.py     # JSON-RPC 2.0 工具注册、Pydantic 参数校验与写权限控制
+├── skill_registry.py  # SKILL.md 解析与触发匹配
+├── orchestrator.py    # 并行 fan-out/fan-in 与交叉审阅循环
+├── ledger.py          # JSONL 调用台账与 Markdown 导出
+└── cli.py             # 命令行入口
+skills/                # 示例 SKILL.md
+tests/                 # 单元测试
 ```
 
 ## Docker
 
-```sh
+```bash
 docker build -t poly-agent-harness .
-docker run --rm poly-agent-harness
-docker run --rm poly-agent-harness skills
+docker run --rm -v "$(pwd)/traces:/work/traces" poly-agent-harness
 ```
 
-The container runs as UID 10001. Mount a writable volume at `/work/traces`
-to retain reports after exit.
-
-[MIT License](LICENSE)
+License: [MIT](LICENSE)
