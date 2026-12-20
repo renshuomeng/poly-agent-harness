@@ -1,11 +1,11 @@
 ---
 name: paper-experiment-audit
-description: Audit experimental evidence before making a research claim.
+description: Check experiment configs, baselines and evaluation numbers before writing results.
 metadata:
   triggers: "experiment, ablation, paper, baseline"
 ---
-Map each claim to a metric, dataset split and matched baseline. Check for
-leakage, mismatched compute and selection on test data. Specify paired seeds,
-sample size and uncertainty estimation. Separate planned runs from observed
-measurements. Return the weakest supported claim and the smallest additional
-experiment that could change it.
+Review the experiment setup before summarizing results:
+- Confirm every metric matches the exact dataset split and baseline config.
+- Check for train/test leakage, inconsistent seeds, or unmatched compute budgets.
+- Note sample size and variance (or paired bootstrap CI) instead of single-run deltas.
+- Flag any unsupported conclusion and suggest the smallest follow-up run needed to verify it.
