@@ -1,0 +1,7 @@
+*
+!src/
+!skills/
+!pyproject.toml
+!LICENSE
+!README.md
+**/__pycache__/
