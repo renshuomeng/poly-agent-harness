@@ -1,12 +1,10 @@
 ---
 name: code-review-loop
-description: Review a patch for correctness, regression risk and reproducibility.
+description: Review code changes for bugs, edge cases and missing regression tests.
 metadata:
   triggers: "review, patch, regression, code"
 ---
-Identify the behavior the patch promises to preserve. Trace one normal input
-and one boundary input through the changed path. For each defect, give the
-location, a minimal reproducer, expected behavior and observed behavior.
-Separate verified failures from hypotheses. Request a regression test for
-each blocker and state what evidence would resolve it. Never claim a test ran
-without its output.
+Check the diff carefully before approving:
+- Walk through both normal inputs and edge cases (empty values, timeouts, malformed payloads).
+- For any bug found, point to the exact file/line, how to reproduce it, and expected vs actual behavior.
+- Ask for a unit or regression test covering each critical fix before marking the change ready.
