@@ -8,3 +8,4 @@ build/
 dist/
 traces/
 .coverage
+pytest-of-*/
